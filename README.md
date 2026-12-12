@@ -49,6 +49,13 @@ A modern, professional, and SEO-friendly landing page for AU.NONGTOTA Toyota car
 3. **Open Browser**:
    Navigate to [http://localhost:3000](http://localhost:3000)
 
+## Environment / Security
+
+- `GOOGLE_PLACE_ID` must be a bare place ID (e.g. `ChIJ...`), not a `places/...` resource name.
+- `GOOGLE_API_KEY` needs "Places API (New)" (`places.googleapis.com`) enabled and should be API-restricted to that API only.
+- Never commit the key. `.env*` is gitignored; copy `.env.example` to `.env.local` and fill in real values there.
+- If the key is ever committed, rotate it immediately.
+
 ## Project Structure
 
 ```

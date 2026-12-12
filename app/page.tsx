@@ -1,8 +1,9 @@
 'use client'
 
 import React from 'react'
+import { LazyMotion, MotionConfig, domAnimation } from 'motion/react'
 import Header from '@/components/Header'
-import HeroSection from '@/components/HeroSection'
+import { SyntraHero } from '@/components/ui/syntra-hero'
 import ServicesSection from '@/components/ServicesSection'
 import PromotionsSection from '@/components/PromotionsSection'
 import WhyChooseUsSection from '@/components/WhyChooseUsSection'
@@ -13,9 +14,11 @@ import Footer from '@/components/Footer'
 
 export default function Home() {
   return (
-    <div className="min-h-screen bg-white">
+    <LazyMotion features={domAnimation}>
+      <MotionConfig reducedMotion="user">
+    <div className="min-h-screen bg-background text-foreground">
       <Header />
-      <HeroSection />
+      <SyntraHero />
       <ServicesSection />
       <PromotionsSection />
       <WhyChooseUsSection />
@@ -24,5 +27,7 @@ export default function Home() {
       <ContactSection />
       <Footer />
     </div>
+      </MotionConfig>
+    </LazyMotion>
   )
 }

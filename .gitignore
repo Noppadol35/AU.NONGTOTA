@@ -1,5 +1,6 @@
 node_modules
-
-
-.env.local
 .next
+.env*
+!.env.example
+.cdp-profile/
+*.tsbuildinfo

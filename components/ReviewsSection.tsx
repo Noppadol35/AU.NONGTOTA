@@ -1,212 +1,166 @@
 'use client'
 
-import React, { useState, useEffect } from 'react'
-import { Star, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Star } from 'lucide-react'
+import { Reveal } from '@/components/ui/reveal'
+import { ReviewsMarquee } from '@/components/ui/testimonials-6'
+import { useLocale, useT } from '@/components/locale-provider'
+import type { PublicReview, ReviewsPayload } from '@/lib/reviews-types'
 
-interface Review {
-  name: string
-  rating: number
-  comment: string
-  image: string
-  time?: number
-  relative_time?: string
+const MAPS_FALLBACK_URL = 'https://maps.app.goo.gl/nR19gcYPqTNTmsj78'
+const REFETCH_AFTER_MS = 30 * 60 * 1000
+
+const copy = {
+  th: {
+    heading: 'รีวิวจากลูกค้า',
+    subtitle: 'ลูกค้าของเราพูดถึงบริการซ่อมรถโตโยต้าของเราอย่างไร',
+    region: 'รีวิวจากลูกค้า',
+    stars: (n: number) => `ให้ ${n} จาก 5 ดาว`,
+    viewOnMaps: 'ดูบน Google Maps',
+    ratingLabel: 'คะแนนเฉลี่ย',
+    summary: (total: number) => `${total.toLocaleString('th-TH')} รีวิว`,
+    note: 'แสดงรีวิวที่เกี่ยวข้องที่สุดไม่เกิน 5 รายการ',
+    seeAll: 'ดูรีวิวทั้งหมดบน Google Maps',
+  },
+  en: {
+    heading: 'What our customers say',
+    subtitle: 'See what our satisfied customers say about our Toyota repair services',
+    region: 'Customer reviews',
+    stars: (n: number) => `Rated ${n} out of 5`,
+    viewOnMaps: 'View on Google Maps',
+    ratingLabel: 'Average rating',
+    summary: (total: number) => `${total.toLocaleString('en-US')} reviews`,
+    note: 'Showing up to 5 most relevant reviews',
+    seeAll: 'See all reviews on Google Maps',
+  },
 }
 
-interface GoogleReviewsData {
-  reviews: Review[]
-  place_rating: number
-  total_ratings: number
-  place_name: string
-}
+// Shown when the API has no reviews or fails.
+const fallbackReviews: PublicReview[] = [
+  {
+    id: 'fallback-1',
+    author: 'Lukkai Kamaar',
+    text: 'ช่างที่นี้แก่ปัญหาตรงจุด รู้ต้นตอจริงที่สุดคะที่นี่',
+    photoUrl:
+      'https://lh3.googleusercontent.com/a-/ALV-UjWxPx-92VSxVR4xdg0YC9Ssdov04Bpbhsd_gAxmbLCYtWT7Yx_mcg=w144-h144-p-rp-mo-br100',
+  },
+  {
+    id: 'fallback-2',
+    author: 'mangmoom Moommoom',
+    text: '',
+    photoUrl:
+      'https://lh3.googleusercontent.com/a-/ALV-UjUNmoiwyyCTl6tyAqArYhzABPzFd4i8vTykEwcFXvK9dSyHkcPePw=w144-h144-p-rp-mo-ba3-br100',
+  },
+  {
+    id: 'fallback-3',
+    author: 'Nikon Udomtaveesub',
+    text: 'ทำงานเรียบร้อย ละเอียด',
+    photoUrl:
+      'https://lh3.googleusercontent.com/a/ACg8ocLnTgBcO3VSQNWH1niQVm14LlTn1Yefi_0bVBKU07-x63c8zQ=w144-h144-p-rp-mo-br100',
+  },
+  {
+    id: 'fallback-4',
+    author: 'THANYALAK LL',
+    text: 'ซ่อมดี ซ่อมไว หาจุดเสียตรงจุด ราคาย่อมเยา',
+    photoUrl:
+      'https://lh3.googleusercontent.com/a-/ALV-UjUxzLNwbpsYCl5nbeghqphjst6_Rw82k5BCqQ40syn8axCp-lsQ=w144-h144-p-rp-mo-ba5-br100',
+  },
+].map((r) => ({
+  authorUrl: null,
+  rating: 5,
+  publishTime: null,
+  relativeTime: null,
+  reviewUrl: null,
+  ...r,
+}))
 
 export default function ReviewsSection() {
-  const [currentReview, setCurrentReview] = useState(0)
-  const [reviews, setReviews] = useState<Review[]>([])
-  const [placeRating, setPlaceRating] = useState<number>(0)
-  const [totalRatings, setTotalRatings] = useState<number>(0)
-  const [placeName, setPlaceName] = useState<string>('')
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState<string | null>(null)
+  const t = useT(copy)
+  const { locale } = useLocale()
+  const [apiReviews, setApiReviews] = useState<PublicReview[]>([])
+  const [rating, setRating] = useState<number | null>(null)
+  const [totalRatings, setTotalRatings] = useState<number | null>(null)
+  const [reviewsUrl, setReviewsUrl] = useState<string | null>(null)
+  const [placeUrl, setPlaceUrl] = useState<string | null>(null)
+  const lastFetch = useRef(0)
 
-  // Fallback reviews in case API fails
-  const fallbackReviews: Review[] = [
-    {
-      name: "Lukkai Kamaar",
-      rating: 5,
-      comment: "ช่างที่นี้แก่ปัญหาตรงจุด รู้ต้นตอจริงที่สุดคะที่นี่",
-      image: "https://lh3.googleusercontent.com/a-/ALV-UjWxPx-92VSxVR4xdg0YC9Ssdov04Bpbhsd_gAxmbLCYtWT7Yx_mcg=w144-h144-p-rp-mo-br100"
-    },
-    {
-      name: "mangmoom Moommoom",
-      rating: 5,
-      comment: "",
-      image: "https://lh3.googleusercontent.com/a-/ALV-UjUNmoiwyyCTl6tyAqArYhzABPzFd4i8vTykEwcFXvK9dSyHkcPePw=w144-h144-p-rp-mo-ba3-br100"
-    },
-    {
-      name: "Nikon Udomtaveesub",
-      rating: 5,
-      comment: "ทำงานเรียบร้อย ละเอียด",
-      image: "https://lh3.googleusercontent.com/a/ACg8ocLnTgBcO3VSQNWH1niQVm14LlTn1Yefi_0bVBKU07-x63c8zQ=w144-h144-p-rp-mo-br100"
-    },
-    {
-      name: "THANYALAK LL",
-      rating: 5,
-      comment: "ซ่อมดี ซ่อมไว หาจุดเสียตรงจุด ราคาย่อมเยา",
-      image: "https://lh3.googleusercontent.com/a-/ALV-UjUxzLNwbpsYCl5nbeghqphjst6_Rw82k5BCqQ40syn8axCp-lsQ=w144-h144-p-rp-mo-ba5-br100"
+  const load = useCallback(async () => {
+    lastFetch.current = Date.now()
+    try {
+      const res = await fetch('/api/reviews')
+      if (!res.ok) throw new Error(`reviews ${res.status}`)
+      const data: ReviewsPayload = await res.json()
+      setApiReviews(Array.isArray(data.reviews) ? data.reviews : [])
+      if (data.rating != null) setRating(data.rating)
+      if (data.totalRatings != null) setTotalRatings(data.totalRatings)
+      if (data.reviewsUrl) setReviewsUrl(data.reviewsUrl)
+      if (data.placeUrl) setPlaceUrl(data.placeUrl)
+    } catch (err) {
+      console.error('Error fetching Google reviews:', err)
+      // keep whatever we had; empty list falls back to the static reviews
     }
-  ]
-
-  useEffect(() => {
-    const fetchGoogleReviews = async () => {
-      try {
-        setLoading(true)
-        const response = await fetch('/api/reviews')
-        
-        if (!response.ok) {
-          throw new Error('Failed to fetch reviews')
-        }
-
-        const data: GoogleReviewsData = await response.json()
-        
-        if (data.reviews && data.reviews.length > 0) {
-          setReviews(data.reviews)
-          setPlaceRating(data.place_rating)
-          setTotalRatings(data.total_ratings)
-          setPlaceName(data.place_name)
-        } else {
-          // Use fallback reviews if no Google reviews found
-          setReviews(fallbackReviews)
-        }
-      } catch (err) {
-        console.error('Error fetching Google reviews:', err)
-        setError('Failed to load reviews')
-        // Use fallback reviews on error
-        setReviews(fallbackReviews)
-      } finally {
-        setLoading(false)
-      }
-    }
-
-    fetchGoogleReviews()
   }, [])
 
+  useEffect(() => {
+    load()
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && Date.now() - lastFetch.current > REFETCH_AFTER_MS) {
+        load()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [load])
+
+  const isLive = apiReviews.length > 0
+  const shown = isLive ? apiReviews : fallbackReviews
+  const labels = useMemo(() => ({ region: t.region, stars: t.stars, viewOnMaps: t.viewOnMaps }), [t])
+  const hasSummary = rating != null && rating > 0 && totalRatings != null && totalRatings > 0
+
   return (
-    <section id="reviews" className="py-20 bg-gray-50">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="text-center mb-16">
-          <h2 className="text-4xl font-bold text-toyota-black mb-4">Customer Testimonials</h2>
+    <section id="reviews" className="bg-background py-14 md:py-24 short:py-10">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+        <div className="mb-8 md:mb-12 short:mb-6 text-center">
+          <Reveal>
+            <h2 className={`mb-4 font-display text-3xl font-medium leading-snug text-foreground md:text-4xl ${locale === 'th' ? '' : 'tracking-[-0.02em]'}`}>
+              {t.heading}
+            </h2>
+          </Reveal>
           <div className="section-divider mb-8" />
-          <p className="text-xl text-toyota-gray">
-            See what our satisfied customers say about our Toyota repair services.
-          </p>
-          
-          {/* Google Rating Summary */}
-          {placeRating > 0 && totalRatings > 0 && (
-            <div className="flex items-center justify-center mt-6 space-x-4">
-              <div className="flex items-center">
-                <div className="flex">
-                  {[...Array(5)].map((_, i) => (
-                    <Star 
-                      key={i} 
-                      className={`w-5 h-5 ${i < Math.floor(placeRating) ? 'text-yellow-400 fill-current' : 'text-gray-300'}`} 
-                    />
-                  ))}
-                </div>
-                <span className="ml-2 text-lg font-semibold text-toyota-black">{placeRating.toFixed(1)}</span>
-              </div>
-              <span className="text-toyota-gray">({totalRatings.toLocaleString()} reviews on Google)</span>
-            </div>
-          )}
+          <p className="text-base leading-relaxed text-muted-foreground md:text-lg">{t.subtitle}</p>
         </div>
+      </div>
 
-        {loading ? (
-          <div className="flex justify-center items-center py-20">
-            <Loader2 className="w-8 h-8 animate-spin text-toyota-red" />
-            <span className="ml-3 text-toyota-gray">Loading reviews...</span>
-          </div>
-        ) : reviews.length > 0 ? (
-          <>
-            <div className="relative max-w-4xl mx-auto">
-              <div className="bg-white rounded-xl shadow-lg p-8 text-center">
-                <div className="flex justify-center mb-4">
-                  <img 
-                    src={reviews[currentReview].image} 
-                    alt={reviews[currentReview].name}
-                    className="w-20 h-20 rounded-full object-cover border-2 border-gray-200"
-                    onError={(e) => {
-                      const target = e.target as HTMLImageElement;
-                      target.src = `https://ui-avatars.com/api/?name=${encodeURIComponent(reviews[currentReview].name)}&background=EB0A1E&color=fff&size=100`;
-                    }}
-                  />
-                </div>
-                <div className="flex justify-center mb-4">
-                  {[...Array(5)].map((_, i) => (
-                    <Star 
-                      key={i} 
-                      className={`w-5 h-5 ${i < reviews[currentReview].rating ? 'text-yellow-400 fill-current' : 'text-gray-300'}`} 
-                    />
-                  ))}
-                </div>
-                <p className="text-lg text-toyota-gray mb-6 italic max-w-2xl mx-auto">
-                  "{reviews[currentReview].comment}"
-                </p>
-                <h4 className="text-xl font-semibold text-toyota-black mb-2">
-                  {reviews[currentReview].name}
-                </h4>
-                {reviews[currentReview].relative_time && (
-                  <p className="text-sm text-toyota-gray">
-                    {reviews[currentReview].relative_time}
-                  </p>
-                )}
-              </div>
+      <Reveal>
+        <ReviewsMarquee reviews={shown} labels={labels} locale={locale} />
+      </Reveal>
 
-              {reviews.length > 1 && (
-                <>
-                  <button 
-                    onClick={() => setCurrentReview((prev) => (prev - 1 + reviews.length) % reviews.length)}
-                    className="absolute left-4 top-1/2 transform -translate-y-1/2 bg-white rounded-full p-2 shadow-lg hover:bg-gray-50 transition-colors"
-                    disabled={loading}
-                  >
-                    <ChevronLeft className="w-6 h-6 text-toyota-black" />
-                  </button>
-                  <button 
-                    onClick={() => setCurrentReview((prev) => (prev + 1) % reviews.length)}
-                    className="absolute right-4 top-1/2 transform -translate-y-1/2 bg-white rounded-full p-2 shadow-lg hover:bg-gray-50 transition-colors"
-                    disabled={loading}
-                  >
-                    <ChevronRight className="w-6 h-6 text-toyota-black" />
-                  </button>
-                </>
-              )}
-            </div>
-
-            {reviews.length > 1 && (
-              <div className="flex justify-center mt-8 space-x-2">
-                {reviews.map((_, index) => (
-                  <button
-                    key={index}
-                    onClick={() => setCurrentReview(index)}
-                    className={`w-3 h-3 rounded-full transition-colors ${
-                      index === currentReview ? 'bg-toyota-red' : 'bg-gray-300'
-                    }`}
-                    disabled={loading}
-                  />
-                ))}
-              </div>
-            )}
-
-            {/* Google Reviews Attribution */}
-            <div className="text-center mt-8">
-              <p className="text-sm text-toyota-gray">
-                Reviews powered by <span className="font-semibold">Google</span>
-              </p>
-            </div>
-          </>
-        ) : (
-          <div className="text-center py-20">
-            <p className="text-toyota-gray">No reviews available at the moment.</p>
-          </div>
-        )}
+      <div className="mx-auto mt-6 max-w-7xl px-4 sm:px-6 md:mt-8 short:mt-4 lg:px-8">
+        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-2 text-center text-sm leading-relaxed text-muted-foreground">
+          {hasSummary && (
+            <span className="inline-flex items-center gap-1.5">
+              <Star className="size-4 fill-current text-amber-500" aria-hidden="true" />
+              <span className="sr-only">{t.ratingLabel} </span>
+              <span className="tabular-nums text-foreground">{rating!.toFixed(1)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="tabular-nums">{t.summary(totalRatings!)}</span>
+            </span>
+          )}
+          {isLive && <span>{t.note}</span>}
+          <a
+            href={reviewsUrl ?? placeUrl ?? MAPS_FALLBACK_URL}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="underline underline-offset-4 transition-colors hover:text-foreground"
+          >
+            {t.seeAll}
+          </a>
+          <span className="whitespace-nowrap">
+            <span translate="no" className="text-[#5E5E5E] dark:text-white">
+              Google Maps
+            </span>
+          </span>
+        </div>
       </div>
     </section>
   )
