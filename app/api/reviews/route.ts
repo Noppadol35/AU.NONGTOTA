@@ -1,70 +1,126 @@
-import { NextRequest, NextResponse } from "next/server";
-import { getCachedReviews, setCachedReviews } from "@/lib/reviewsCache";
+import { NextResponse } from 'next/server'
+import type { PublicReview, ReviewsPayload } from '@/lib/reviews-types'
+
+export const dynamic = 'force-dynamic'
+
+interface GoogleReview {
+  publishTime?: string
+  relativePublishTimeDescription?: string
+  rating?: number
+  text?: { text?: string }
+  originalText?: { text?: string }
+  authorAttribution?: {
+    displayName?: string
+    uri?: string
+    photoUri?: string
+  }
+  googleMapsUri?: string
+}
+
+interface GooglePlace {
+  displayName?: { text?: string }
+  rating?: number
+  userRatingCount?: number
+  googleMapsUri?: string
+  googleMapsLinks?: { reviewsUri?: string }
+  reviews?: GoogleReview[]
+}
+
+function safeUrl(value: string | undefined | null): string | null {
+  if (!value) return null
+  try {
+    const u = new URL(value.startsWith("//") ? `https:${value}` : value)
+    return u.protocol === 'https:' ? u.toString() : null
+  } catch {
+    return null
+  }
+}
+
+const NO_STORE = { 'Cache-Control': 'no-store' }
 
 export async function GET() {
-    try {
-        // Check cache first
-        const cachedData = getCachedReviews();
-        if (cachedData) {
-            return NextResponse.json(cachedData);
-        }
+  try {
+    const apiKey = process.env.GOOGLE_API_KEY
+    const placeId = process.env.GOOGLE_PLACE_ID
 
-        const placeId = process.env.GOOGLE_PLACE_ID;
-        const apiKey = process.env.GOOGLE_API_KEY;
-
-        if (!placeId || !apiKey) {
-            return NextResponse.json(
-                { error: "Missing Google API configuration" },
-                { status: 500 }
-            );
-        }
-
-        const response = await fetch(
-            `https://maps.googleapis.com/maps/api/place/details/json?place_id=${placeId}&fields=name,rating,reviews,user_ratings_total&key=${apiKey}&language=th`
-        );
-
-        if (!response.ok) {
-            throw new Error("Failed to fetch reviews from Google API");
-        }
-
-        const data = await response.json();
-
-        if (data.status !== "OK") {
-            throw new Error(`Google API error: ${data.status}`);
-        }
-
-        // Transform the data to match our component structure
-        const transformedReviews =
-            data.result.reviews?.map((review: any) => ({
-                name: review.author_name,
-                rating: review.rating,
-                comment: review.text,
-                image:
-                    review.profile_photo_url ||
-                    `https://ui-avatars.com/api/?name=${encodeURIComponent(
-                        review.author_name
-                    )}&background=EB0A1E&color=fff&size=100`,
-                time: review.time,
-                relative_time: review.relative_time_description,
-            })) || [];
-
-        const responseData = {
-            reviews: transformedReviews,
-            place_rating: data.result.rating,
-            total_ratings: data.result.user_ratings_total,
-            place_name: data.result.name,
-            cached_at: new Date().toISOString(),
-        };
-
-        // Cache the response for 24 hours
-        setCachedReviews(responseData);
-
-        return NextResponse.json(responseData);
-    } catch (error) {
-        console.error("Error fetching Google Reviews:", error);
-        return NextResponse.json(
-            { error: "Failed to fetch reviews" },
-            { status: 500 }
-        );
+    if (!apiKey || !placeId) {
+      return NextResponse.json(
+        { error: 'Missing Google API configuration' },
+        { status: 500, headers: NO_STORE }
+      )
     }
+
+    const res = await fetch(
+      `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}?languageCode=th`,
+      {
+        headers: {
+          'X-Goog-Api-Key': apiKey,
+          'X-Goog-FieldMask':
+            'displayName,rating,userRatingCount,googleMapsUri,googleMapsLinks,reviews',
+        },
+        next: { revalidate: 21600, tags: ['google-reviews'] },
+      }
+    )
+
+    if (!res.ok) {
+      let errStatus = ''
+      let reasons: string[] = []
+      try {
+        const body = (await res.json()) as {
+          error?: { status?: string; details?: { reason?: string }[] }
+        }
+        errStatus = body.error?.status ?? ''
+        reasons = (body.error?.details ?? [])
+          .map((d) => d?.reason)
+          .filter((r): r is string => typeof r === 'string')
+      } catch {
+        // body not JSON; log status only
+      }
+      console.error('Places API error', res.status, errStatus, reasons.join(','))
+      return NextResponse.json({ error: 'upstream' }, { status: 502, headers: NO_STORE })
+    }
+
+    const data = (await res.json()) as GooglePlace
+
+    const reviews: PublicReview[] = (data.reviews ?? []).map((r, i) => {
+      const author = r.authorAttribution?.displayName ?? ''
+      const id = r.publishTime ? `${r.publishTime}-${author}` : String(i)
+      return {
+        id,
+        author,
+        authorUrl: safeUrl(r.authorAttribution?.uri),
+        photoUrl: safeUrl(r.authorAttribution?.photoUri),
+        rating: r.rating ?? 0,
+        text: r.originalText?.text ?? r.text?.text ?? '',
+        publishTime: r.publishTime ?? null,
+        relativeTime: r.relativePublishTimeDescription ?? null,
+        reviewUrl: safeUrl(r.googleMapsUri),
+      }
+    })
+
+    const payload: ReviewsPayload = {
+      reviews,
+      rating: data.rating ?? null,
+      totalRatings: data.userRatingCount ?? null,
+      placeName: data.displayName?.text ?? null,
+      placeUrl: safeUrl(data.googleMapsUri),
+      reviewsUrl: safeUrl(data.googleMapsLinks?.reviewsUri),
+      fetchedAt: res.headers.get('date'),
+    }
+
+    return NextResponse.json(payload, {
+      headers: {
+        'Cache-Control': 'public, s-maxage=3600, stale-while-revalidate=21600',
+      },
+    })
+  } catch (error) {
+    console.error(
+      'Failed to fetch reviews:',
+      error instanceof Error ? error.message : 'unknown error'
+    )
+    return NextResponse.json(
+      { error: 'Failed to fetch reviews' },
+      { status: 500, headers: NO_STORE }
+    )
+  }
 }
